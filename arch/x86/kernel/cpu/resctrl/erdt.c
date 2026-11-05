@@ -36,6 +36,15 @@ static u16 first_rmdd_domain_id;
 /* Largest RMID that is valid in every ERDT domain. */
 static unsigned int erdt_max_rmid;
 
+/*
+ * Used only to round the global resctrl_rmid_realloc_threshold for the limbo
+ * handler. resctrl_rmid_realloc_threshold is exposed to user space as a single
+ * global value, so ERDT uses one scale derived from the per-domain
+ * cmrc->up_scale values, which must be consistent across different
+ * domains.
+ */
+static unsigned int erdt_cmt_scale;
+
 bool erdt_support(int flag)
 {
 	return false;
@@ -54,6 +63,14 @@ static __init bool erdt_in_use(void)
 static __init bool erdt_may_be_used(void)
 {
 	return rdt_cpu_has(X86_FEATURE_CQM_OCCUP_LLC);
+}
+
+unsigned int erdt_get_cmt_scale(void)
+{
+	if (!erdt_cpu_has(X86_FEATURE_CQM_OCCUP_LLC))
+		return 0;
+
+	return erdt_cmt_scale;
 }
 
 static void __iomem *erdt_ioremap(resource_size_t base, u32 num_pages, const char *desc)
@@ -271,6 +288,23 @@ static __init bool parse_rmdd_table(struct acpi_subtbl_hdr_16 *rmdd_hdr)
 	else
 		erdt_max_rmid = min(erdt_max_rmid, rmdd->max_rmid);
 
+	if (domain_info->cmrc) {
+		/*
+		 * The u64 up_scale is truncated to an unsigned int. This is safe
+		 * because cmrc_init() rejects an up_scale that does not fit.
+		 */
+		unsigned int cmt_scale = domain_info->cmrc->up_scale;
+
+		if (erdt_cmt_scale) {
+			if (erdt_cmt_scale != cmt_scale) {
+				pr_warn(FW_BUG "Inconsistent CMRC up_scale across different domains\n");
+				goto cleanup;
+			}
+		} else {
+			erdt_cmt_scale = cmt_scale;
+		}
+	}
+
 	list_add(&domain_info->entry, &domain_info_list);
 
 	return true;
@@ -422,6 +456,7 @@ void erdt_exit(void)
 	valid_subtbl_mask = 0;
 	first_rmdd_domain_id = 0;
 	erdt_max_rmid = 0;
+	erdt_cmt_scale = 0;
 }
 
 static __init int enumerate_erdt_table(struct acpi_table_header *table_hdr)
