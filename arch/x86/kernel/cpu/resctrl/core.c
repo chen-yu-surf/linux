@@ -33,9 +33,12 @@
  * The rdt_resource's domain list is updated when this happens. Readers of
  * the domain list must either take cpus_read_lock(), or rely on an RCU
  * read-side critical section, to avoid observing concurrent modification.
- * All writers take this mutex:
+ * All writers take this mutex.
+ *
+ * This mutex also serializes binding an ERDT domain to an L3 cache ID
+ * (erdt_domain_info::dom_id) when a CPU comes online.
  */
-static DEFINE_MUTEX(domain_list_lock);
+DEFINE_MUTEX(domain_list_lock);
 
 /*
  * The cached resctrl_pqr_state is strictly per CPU and can never be
@@ -530,6 +533,8 @@ static void l3_mon_domain_setup(int cpu, int id, struct rdt_resource *r, struct 
 		return;
 	}
 
+	erdt_l3_mon_domain_setup(r, &d->hdr);
+
 	err = resctrl_online_mon_domain(r, &d->hdr);
 	if (err) {
 		l3_mon_domain_free(hw_dom);
@@ -551,6 +556,9 @@ static void domain_add_cpu_mon(int cpu, struct rdt_resource *r)
 			     cpu, r->mon_scope, r->name);
 		return;
 	}
+
+	if (r->rid == RDT_RESOURCE_L3 && !erdt_try_bind_domain(cpu))
+		return;
 
 	hdr = resctrl_find_domain(&r->mon_domains, id, &add_pos);
 	if (hdr)
