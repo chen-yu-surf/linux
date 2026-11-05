@@ -461,7 +461,7 @@ static int __l3_mon_event_count(struct rdtgroup *rdtgrp, struct rmid_read *rr)
 
 	if (!domain_header_is_valid(rr->hdr, RESCTRL_MON_DOMAIN, RDT_RESOURCE_L3)) {
 		rr->err = -EIO;
-		return -EINVAL;
+		return -EIO;
 	}
 	d = container_of(rr->hdr, struct rdt_l3_mon_domain, hdr);
 
