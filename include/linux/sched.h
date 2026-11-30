@@ -1444,6 +1444,8 @@ struct task_struct {
 	int				preferred_llc;
 	/* 1: task was enqueued to its preferred LLC, 0 otherwise */
 	int				pref_llc_queued;
+	unsigned long			footprint_batch;
+	unsigned long			footprint_contrib;
 #endif
 
 	struct rseq_data		rseq;
@@ -2394,6 +2396,7 @@ struct sched_cache_group {
 	u64 nr_running_avg;
 	unsigned long next_scan;
 	atomic_long_t footprint;
+	atomic_long_t footprint_pending;
 	int cpu;
 	refcount_t refcnt;
 	struct rcu_head rcu;
