@@ -1674,16 +1674,17 @@ DEFINE_FREE(sched_cache_group_put, struct sched_cache_group *,
 static void sched_cache_footprint_update(struct sched_cache_group *grp,
 					 struct task_struct *p, bool add)
 {
-	if (!grp || !p->total_numa_faults)
+	if (!grp || !p->footprint_contrib)
 		return;
 
 	if (add)
-		atomic_long_add(p->total_numa_faults, &grp->footprint);
+		atomic_long_add(p->footprint_contrib, &grp->footprint);
 	else
-		atomic_long_sub(p->total_numa_faults, &grp->footprint);
+		atomic_long_sub(p->footprint_contrib, &grp->footprint);
 }
 #else
-static void sched_cache_footprint_update(struct task_struct *p, long delta) {}
+static void sched_cache_footprint_update(struct sched_cache_group *grp,
+					 struct task_struct *p, bool add) {}
 #endif
 
 static struct sched_cache_group *sched_cache_replace_grp(struct task_struct *p,
@@ -1977,30 +1978,58 @@ out:
 	cpumask_copy(cpus, cpu_online_mask);
 }
 
-/* update the group's footprint accoridng to the task's contribution */
-static void __maybe_unused update_group_footprint(struct task_struct *p, long diff)
+#define SCHED_CACHE_FOOTPRINT_BATCH	512
+
+/* update the task's local footprint and submit it to group if it exceeds the batch threshold */
+static void __maybe_unused update_task_footprint(struct task_struct *p, int pages)
 {
 	struct sched_cache_group *grp;
-	/*
-	 * Per task p->numa_faults[mem_idx] converges,
-	 * so the accumulation of each task's faults
-	 * converges too - Given the number of threads,
-	 * it cannot overflow an unsigned long.
-	 *
-	 * If a task exits, its corresponding footprint must
-	 * be subtracted from p->sched_cache_grp->footprint,
-	 * otherwise the footprint will not converge: the
-	 * exiting thread's footprint remains unchanged/undecayed.
-	 * See exit_mm().
-	 *
-	 */
+
+	p->footprint_batch += pages;
+
+	if (p->footprint_batch <= SCHED_CACHE_FOOTPRINT_BATCH)
+		return;
+
+	guard(rcu)();
+	grp = rcu_dereference(p->sched_cache_grp);
+
+	if (!grp) {
+		p->footprint_batch = 0;
+		return;
+	}
+
+	atomic_long_add(p->footprint_batch, &grp->footprint);
+	p->footprint_contrib += p->footprint_batch;
+	p->footprint_batch = 0;
+}
+
+/* update the group's footprint accoridng to the task's contribution */
+static void __maybe_unused update_group_footprint(struct task_struct *p)
+{
+	struct sched_cache_group *grp;
+	unsigned long contrib;
+	long delta;
+
 	guard(rcu)();
 	grp = rcu_dereference(p->sched_cache_grp);
 
 	if (!grp)
 		return;
 
-	atomic_long_add(diff, &grp->footprint);
+	/*
+	 * decay the contribution of the task by half, the group's footprint
+	 * should also be decayed by subtracting the same delta of this task.
+	 * Besides, the batch footprint should be added into the group too.
+	 */
+	contrib = (p->footprint_contrib) >> 1;
+	/* the same delta as p->footprint_contrib */
+	delta = p->footprint_contrib - contrib;
+	/* the batch should be drained too */
+	delta = p->footprint_batch - delta;
+	atomic_long_add(delta, &grp->footprint);
+
+	p->footprint_contrib = contrib + p->footprint_batch;
+	p->footprint_batch = 0;
 }
 
 static inline void update_avg_scale(u64 *avg, u64 sample)
@@ -2165,6 +2194,8 @@ void init_sched_mm(struct task_struct *p)
 	 */
 	p->preferred_llc = -1;
 	p->pref_llc_queued = 0;
+	p->footprint_contrib = 0;
+	p->footprint_batch = 0;
 }
 
 #else /* CONFIG_SCHED_CACHE */
@@ -2190,7 +2221,9 @@ static void pref_llc_running_inc(struct rq *rq, struct task_struct *p) {}
 
 static void pref_llc_running_dec(struct rq *rq, struct task_struct *p) {}
 
-static void __maybe_unused update_group_footprint(struct task_struct *p, long diff) {}
+static void __maybe_unused update_task_footprint(struct task_struct *p, int pages) {}
+
+static void __maybe_unused update_group_footprint(struct task_struct *p) {}
 
 #endif /* CONFIG_SCHED_CACHE */
 
@@ -3878,7 +3911,6 @@ static void task_numa_placement(struct task_struct *p)
 	u64 runtime, period;
 	spinlock_t *group_lock = NULL;
 	struct numa_group *ng;
-	long prev_faults;
 
 	/*
 	 * The p->mm->numa_scan_seq field gets updated without
@@ -3890,7 +3922,6 @@ static void task_numa_placement(struct task_struct *p)
 		return;
 	p->numa_scan_seq = seq;
 	p->numa_scan_period_max = task_scan_max(p);
-	prev_faults = p->total_numa_faults;
 
 	total_faults = p->numa_faults_locality[0] +
 		       p->numa_faults_locality[1];
@@ -3982,7 +4013,7 @@ static void task_numa_placement(struct task_struct *p)
 	}
 
 	update_task_scan_period(p, fault_types[0], fault_types[1]);
-	update_group_footprint(p, p->total_numa_faults - prev_faults);
+	update_group_footprint(p);
 }
 
 static inline int get_numa_group(struct numa_group *grp)
@@ -4223,6 +4254,8 @@ void task_numa_fault(int last_cpupid, int mem_node, int pages, int flags)
 	p->numa_faults[task_faults_idx(NUMA_MEMBUF, mem_node, priv)] += pages;
 	p->numa_faults[task_faults_idx(NUMA_CPUBUF, cpu_node, priv)] += pages;
 	p->numa_faults_locality[local] += pages;
+
+	update_task_footprint(p, pages);
 }
 
 static void reset_ptenuma_scan(struct task_struct *p)

@@ -1444,6 +1444,8 @@ struct task_struct {
 	int				preferred_llc;
 	/* 1: task was enqueued to its preferred LLC, 0 otherwise */
 	int				pref_llc_queued;
+	unsigned long			footprint_batch;
+	unsigned long			footprint_contrib;
 #endif
 
 	struct rseq_data		rseq;
