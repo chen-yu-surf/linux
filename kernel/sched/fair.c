@@ -1445,7 +1445,19 @@ static unsigned long get_footprint(struct sched_cache_group *grp, int cpu)
 }
 #endif
 
-static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
+static unsigned long get_task_rss(struct task_struct *p)
+{
+	struct mm_struct *mm = p->mm;
+
+	if (!mm)
+		return 0;
+
+	return get_mm_counter(mm, MM_ANONPAGES) +
+		get_mm_counter(mm, MM_SHMEMPAGES);
+}
+
+static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu,
+				struct task_struct *p)
 {
 	unsigned long llc, footprint;
 	struct sched_domain *sd;
@@ -1479,6 +1491,9 @@ static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 	scale = get_sched_cache_scale(256);
 	if (scale == INT_MAX)
 		return false;
+
+	/* RSS is the last resort */
+	footprint = max(footprint, get_task_rss(p) >> 7);
 
 	return ((llc * (u64)scale) < (footprint * PAGE_SIZE));
 }
@@ -1891,7 +1906,7 @@ void account_mm_sched(struct rq *rq, struct task_struct *p, s64 delta_exec)
 	 */
 	if ((long)(epoch - READ_ONCE(grp->epoch)) > llc_epoch_affinity_timeout ||
 	    invalid_llc_nr(grp, p, cpu_of(rq)) ||
-	    exceed_llc_capacity(grp, cpu_of(rq))) {
+	    exceed_llc_capacity(grp, cpu_of(rq), p)) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);
 	}
@@ -2061,7 +2076,7 @@ static void task_cache_work(struct callback_head *work)
 
 	curr_cpu = task_cpu(p);
 	if (invalid_llc_nr(grp, p, curr_cpu) ||
-	    exceed_llc_capacity(grp, curr_cpu)) {
+	    exceed_llc_capacity(grp, curr_cpu, p)) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);
 
@@ -10979,7 +10994,7 @@ static enum llc_mig can_migrate_llc_task(struct lb_env *env,
 
 	/* skip cache aware load balance for too many threads */
 	if (invalid_llc_nr(grp, p, dst_cpu) ||
-	    exceed_llc_capacity(grp, dst_cpu)) {
+	    exceed_llc_capacity(grp, dst_cpu, p)) {
 		if (READ_ONCE(grp->cpu) != -1)
 			WRITE_ONCE(grp->cpu, -1);
 		return mig_unrestricted;
