@@ -1423,9 +1423,30 @@ static inline int get_sched_cache_scale(int mul)
 	return (1 + (tol - 1) * mul);
 }
 
+#ifdef CONFIG_NUMA_BALANCING
+static unsigned long get_footprint(struct sched_cache_group *grp, int cpu)
+{
+	unsigned long footprint = 0;
+
+	if (static_branch_likely(&sched_numa_balancing)) {
+		/*
+		 * TBD: RDT exclusive LLC ways reserved should be
+		 * excluded.
+		 */
+		footprint = atomic_long_read(&grp->footprint);
+	}
+
+	return footprint;
+}
+#else
+static unsigned long get_footprint(struct sched_cache_group *grp, int cpu)
+{
+	return 0;
+}
+#endif
+
 static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 {
-#ifdef CONFIG_NUMA_BALANCING
 	unsigned long llc, footprint;
 	struct sched_domain *sd;
 	int scale;
@@ -1434,41 +1455,32 @@ static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 
 	sd = rcu_dereference_sched_domain(cpu_rq(cpu)->sd);
 	if (!sd)
-		return true;
+		return 0;
 
-	if (static_branch_likely(&sched_numa_balancing)) {
-		/*
-		 * TBD: RDT exclusive LLC ways reserved should be
-		 * excluded.
-		 */
-		llc = sd->llc_bytes;
-		footprint = atomic_long_read(&grp->footprint);
+	llc = sd->llc_bytes;
+	footprint = get_footprint(grp, cpu);
+	/*
+	 * Scale the LLC size by 256*llc_aggr_tolerance
+	 * and compare it to the task's footprint.
+	 *
+	 * Suppose the L3 size is 32MB. If the
+	 * llc_aggr_tolerance is 1:
+	 * When the footprint is larger than 32MB, the
+	 * process is regarded as exceeding the LLC
+	 * capacity. If the llc_aggr_tolerance is 99:
+	 * When the footprint is larger than 784GB, the
+	 * process is regarded as exceeding the LLC
+	 * capacity:
+	 * 784GB = (1 + (99 - 1) * 256) * 32MB
+	 * If the llc_aggr_tolerance is 100:
+	 * ignore the footprint and do the aggregation
+	 * anyway.
+	 */
+	scale = get_sched_cache_scale(256);
+	if (scale == INT_MAX)
+		return false;
 
-		/*
-		 * Scale the LLC size by 256*llc_aggr_tolerance
-		 * and compare it to the task's footprint.
-		 *
-		 * Suppose the L3 size is 32MB. If the
-		 * llc_aggr_tolerance is 1:
-		 * When the footprint is larger than 32MB, the
-		 * process is regarded as exceeding the LLC
-		 * capacity. If the llc_aggr_tolerance is 99:
-		 * When the footprint is larger than 784GB, the
-		 * process is regarded as exceeding the LLC
-		 * capacity:
-		 * 784GB = (1 + (99 - 1) * 256) * 32MB
-		 * If the llc_aggr_tolerance is 100:
-		 * ignore the footprint and do the aggregation
-		 * anyway.
-		 */
-		scale = get_sched_cache_scale(256);
-		if (scale == INT_MAX)
-			return false;
-
-		return ((llc * (u64)scale) < (footprint * PAGE_SIZE));
-	}
-#endif
-	return false;
+	return ((llc * (u64)scale) < (footprint * PAGE_SIZE));
 }
 
 /* Are the running threads (in SMT siblings) below ~80% of the LLC's CPUs? */
