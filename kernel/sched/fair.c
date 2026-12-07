@@ -1423,6 +1423,31 @@ static inline int get_sched_cache_scale(int mul)
 	return (1 + (tol - 1) * mul);
 }
 
+#ifdef CONFIG_NUMA_BALANCING
+static unsigned long sched_cache_get_rss(struct task_struct *p)
+{
+	struct mm_struct *mm = p->mm;
+
+	/*
+	 * The RSS is only used until the NUMA balancing footprint has
+	 * covered the whole address space once. That is, before the
+	 * first sweep of the NUMA VMA scan completes (mm->numa_scan_seq
+	 * is still 0), the RSS is returned as a temporary footprint.
+	 */
+	if (!mm || READ_ONCE(mm->numa_scan_seq))
+		return 0;
+
+	return get_mm_counter(mm, MM_ANONPAGES) +
+		get_mm_counter(mm, MM_SHMEMPAGES);
+}
+#else
+static unsigned long sched_cache_get_rss(struct task_struct *p)
+{
+	return 0;
+}
+#endif
+
+
 static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 {
 #ifdef CONFIG_NUMA_BALANCING
@@ -1470,6 +1495,8 @@ static bool exceed_llc_capacity(struct sched_cache_group *grp, int cpu)
 				atomic_long_read(&grp->footprint_pending),
 				footprint);
 
+		/* RSS is the last resort */
+		footprint = max(footprint, READ_ONCE(grp->rss));
 		/*
 		 * Scale the LLC size by 256*llc_aggr_tolerance
 		 * and compare it to the task's footprint.
@@ -1654,6 +1681,7 @@ int mm_init_sched(struct mm_struct *mm,
 	grp->cpu = -1;
 	grp->next_scan = jiffies;
 	grp->nr_running_avg = 0;
+	grp->rss = 0;
 	atomic_long_set(&grp->footprint, 0);
 	atomic_long_set(&grp->footprint_pending, 0);
 	refcount_set(&grp->refcnt, 1);
@@ -2111,6 +2139,8 @@ static void task_cache_work(struct callback_head *work)
 			 now + max_t(unsigned long,
 				     READ_ONCE(llc_epoch_period), 1)))
 		return;
+
+	WRITE_ONCE(grp->rss, sched_cache_get_rss(p));
 
 	curr_cpu = task_cpu(p);
 	if (invalid_llc_nr(grp, p, curr_cpu) ||

@@ -2405,6 +2405,7 @@ struct sched_cache_group {
 	unsigned long next_scan;
 	atomic_long_t footprint;
 	atomic_long_t footprint_pending;
+	unsigned long rss;
 	int cpu;
 	refcount_t refcnt;
 	struct rcu_head rcu;
