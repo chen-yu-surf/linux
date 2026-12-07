@@ -833,6 +833,15 @@ struct task_ipi_mask {
 struct task_ipi_mask { };
 #endif
 
+#ifdef CONFIG_SCHED_CACHE
+
+struct sched_cache_task_stat {
+	unsigned long footprint_batch;
+	unsigned long footprint_contrib;
+};
+
+#endif
+
 struct task_struct {
 #ifdef CONFIG_THREAD_INFO_IN_TASK
 	/*
@@ -1444,6 +1453,7 @@ struct task_struct {
 	int				preferred_llc;
 	/* 1: task was enqueued to its preferred LLC, 0 otherwise */
 	int				pref_llc_queued;
+	struct sched_cache_task_stat	cache_stat;
 #endif
 
 	struct rseq_data		rseq;
@@ -2394,6 +2404,7 @@ struct sched_cache_group {
 	u64 nr_running_avg;
 	unsigned long next_scan;
 	atomic_long_t footprint;
+	atomic_long_t footprint_pending;
 	int cpu;
 	refcount_t refcnt;
 	struct rcu_head rcu;
